@@ -1,4 +1,4 @@
-use orthotope::{Allocator, AllocatorConfig, ThreadCache};
+use orthotope::{AllocError, Allocator, AllocatorConfig, ThreadCache};
 
 const fn test_config() -> AllocatorConfig {
     AllocatorConfig {
@@ -36,6 +36,32 @@ fn shared_thread_cache_panics_before_rehoming_blocks_across_allocators() {
     }
 
     let _ = allocator_b.allocate_with_cache(&mut cache, 32);
+}
+
+#[test]
+fn zero_size_is_rejected_before_cross_allocator_cache_binding() {
+    let allocator_a = Allocator::new(test_config())
+        .unwrap_or_else(|error| panic!("expected allocator A to initialize: {error}"));
+    let allocator_b = Allocator::new(test_config())
+        .unwrap_or_else(|error| panic!("expected allocator B to initialize: {error}"));
+    let mut cache = ThreadCache::new(*allocator_a.config());
+    let ptr = allocator_a
+        .allocate_with_cache(&mut cache, 32)
+        .unwrap_or_else(|error| panic!("expected allocator A allocation to succeed: {error}"));
+
+    // SAFETY: `ptr` is still live and belongs to allocator A. Freeing it leaves cached
+    // allocator-A blocks behind, which exercises validation order in allocator B.
+    unsafe {
+        allocator_a
+            .deallocate_with_cache(&mut cache, ptr)
+            .unwrap_or_else(|error| panic!("expected allocator A free to succeed: {error}"));
+    }
+
+    assert_eq!(
+        allocator_b.allocate_with_cache(&mut cache, 0),
+        Err(AllocError::ZeroSize),
+        "zero-size input validation should not inspect or mutate cache ownership"
+    );
 }
 
 #[test]

@@ -3,7 +3,8 @@
 **Method:** each `just bench` run uses 3 warmup + 9 measured samples and reports
 a per-run median; the summary is the median of 3 such runs. All allocators use
 `64`-byte alignment. Orthotope is measured through `Allocator` with one
-`ThreadCache` per participating thread. `long_lived_handoff[_4x]` measures
+`ThreadCache` per participating thread and the primary size-less
+`deallocate_with_cache` route. `long_lived_handoff[_4x]` measures
 steady-state end-to-end handoff with persistent worker threads (4 producer/
 consumer pairs for `_4x`). `large_path` measures warm reuse of a `20 MiB`
 request. `concurrent_large_4x` measures 4-thread concurrent `20 MiB`
@@ -29,7 +30,7 @@ a slight edge on `long_lived_handoff` (about `1%`) and `long_lived_handoff_4x`
 | `embedding_batch` | **74.62 ns** | 258.70 ns | 102.54 ns | 128.53 ns |
 | `mixed_size_churn` | **65.72 ns** | 390.74 ns | 209.11 ns | 203.09 ns |
 | `large_path` | **0.05 us** | 0.14 us | 0.53 us | 0.36 us |
-| `concurrent_large_4x` | **0.10 us** | 0.46 us | 0.25 us | 0.35 us |
+| `concurrent_large_4x` | **0.08 us** | 0.46 us | 0.25 us | 0.35 us |
 | `long_lived_handoff` | 1.99 us | 2.32 us | **1.97 us** | 2.05 us |
 | `long_lived_handoff_4x` | **1.86 us** | 1.87 us | 1.87 us | **1.86 us** |
 
@@ -41,7 +42,7 @@ class-normalized slabs, in-place header refresh on reuse. Selected ratios:
 - `same_thread_small_churn/70000`: ~`75x` vs mimalloc, ~`16.2x` vs jemalloc
 - `mixed_size_churn`: ~`3.18x` vs mimalloc, ~`3.09x` vs jemalloc
 - `large_path`: ~`2.8x` vs system, ~`7.2x` vs jemalloc, ~`10.6x` vs mimalloc (warm-reuse measurement; highlights fit-based reuse of freed large spans)
-- `concurrent_large_4x`: ~`4.6x` vs system, ~`3.5x` vs jemalloc, ~`2.5x` vs mimalloc
+- `concurrent_large_4x`: ~`5.75x` vs system, ~`4.38x` vs jemalloc, ~`3.13x` vs mimalloc
 - `embedding_batch`: ~`3.47x` vs system, ~`1.72x` vs jemalloc, ~`1.37x` vs mimalloc
 - `long_lived_handoff`: ~`1.17x` vs system, within ~`1%` of mimalloc
 - `long_lived_handoff_4x`: Orthotope and jemalloc lead at `1.86 us`; system and mimalloc are within about `0.5%`
@@ -84,7 +85,7 @@ Per-run data behind the medians above.
 | `large_path` | System | 0.13 us | 0.14 us | 0.14 us | 0.14 us |
 | `large_path` | mimalloc | 0.51 us | 0.53 us | 0.55 us | 0.53 us |
 | `large_path` | jemalloc | 0.36 us | 0.36 us | 0.39 us | 0.36 us |
-| `concurrent_large_4x` | Orthotope | **0.10 us** | **0.10 us** | **0.09 us** | **0.10 us** |
+| `concurrent_large_4x` | Orthotope | **0.11 us** | **0.08 us** | **0.07 us** | **0.08 us** |
 | `concurrent_large_4x` | System | 0.46 us | 0.47 us | 0.45 us | 0.46 us |
 | `concurrent_large_4x` | mimalloc | 0.24 us | 0.38 us | 0.25 us | 0.25 us |
 | `concurrent_large_4x` | jemalloc | 0.79 us | 0.35 us | 0.32 us | 0.35 us |

@@ -27,7 +27,7 @@ const HEADER_TAIL_PADDING_SIZE: usize = HEADER_SIZE
 #[repr(C)]
 struct AllocationHeaderPrefix {
     magic: u32,
-    kind: AllocationKindTag,
+    kind: u8,
     class_index: u8,
     reserved: [u8; 2],
     requested_size: u32,
@@ -51,6 +51,14 @@ enum AllocationKindTag {
 }
 
 #[derive(Clone, Copy, Debug)]
+/// Compact decoded header fields needed after prefix validation.
+pub(crate) struct DecodedAllocationHeader {
+    requested_size: u32,
+    usable_size: u32,
+    owner_cache_id: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
 #[repr(C, align(64))]
 #[allow(dead_code)]
 /// Fixed header written at the start of every live allocation block.
@@ -68,6 +76,25 @@ pub(crate) struct AllocationHeader {
     free_list_link: usize,
     small_free_marker: usize,
     tail_padding: [u8; HEADER_TAIL_PADDING_SIZE],
+}
+
+impl DecodedAllocationHeader {
+    #[must_use]
+    pub(crate) const fn requested_size(&self) -> usize {
+        self.requested_size as usize
+    }
+
+    #[must_use]
+    pub(crate) const fn usable_size(&self) -> usize {
+        self.usable_size as usize
+    }
+
+    #[must_use]
+    /// Returns the owner cache id after header decoding has already proven this is a
+    /// small-allocation header.
+    pub(crate) const fn small_owner_cache_id_after_kind_decode(&self) -> u32 {
+        self.owner_cache_id
+    }
 }
 
 impl AllocationHeader {
@@ -156,6 +183,7 @@ impl AllocationHeader {
     }
 
     #[must_use]
+    #[allow(dead_code)]
     /// Returns the owner cache id after header decoding has already proven this is a
     /// small-allocation header.
     pub(crate) fn small_owner_cache_id_after_kind_decode(&self) -> u32 {
@@ -442,19 +470,17 @@ impl AllocationHeader {
 
     pub(crate) unsafe fn read_from_user_ptr(
         user_ptr: NonNull<u8>,
-    ) -> Result<(Self, AllocationKind), FreeError> {
+    ) -> Result<(DecodedAllocationHeader, AllocationKind), FreeError> {
         let header_prefix = header_prefix_from_user_ptr(user_ptr);
         // SAFETY: the caller already established that `user_ptr` has a plausible header
         // address and alignment; reading just the prefix is enough for routing validation.
         let prefix = unsafe { header_prefix.as_ptr().read() };
         let kind = validate_prefix(prefix)?;
-        let header = Self::from_encoded_fields(
-            prefix.kind,
-            prefix.class_index,
-            prefix.requested_size,
-            prefix.usable_size,
-            prefix.owner_cache_id,
-        );
+        let header = DecodedAllocationHeader {
+            requested_size: prefix.requested_size,
+            usable_size: prefix.usable_size,
+            owner_cache_id: prefix.owner_cache_id,
+        };
         Ok((header, kind))
     }
 }
@@ -492,19 +518,20 @@ fn validate_prefix(prefix: AllocationHeaderPrefix) -> Result<AllocationKind, Fre
     }
 
     match prefix.kind {
-        AllocationKindTag::Small => {
+        kind if kind == AllocationKindTag::Small as u8 => {
             let class = index_to_size_class(prefix.class_index).ok_or(FreeError::CorruptHeader)?;
             if prefix.usable_size as usize != class.payload_size() {
                 return Err(FreeError::CorruptHeader);
             }
             Ok(AllocationKind::Small(class))
         }
-        AllocationKindTag::Large => {
+        kind if kind == AllocationKindTag::Large as u8 => {
             if prefix.class_index != LARGE_CLASS_SENTINEL {
                 return Err(FreeError::CorruptHeader);
             }
             Ok(AllocationKind::Large)
         }
+        _ => Err(FreeError::CorruptHeader),
     }
 }
 
@@ -869,18 +896,43 @@ mod tests {
             .unwrap_or_else(|error| panic!("expected header decode to succeed: {error}"));
 
         assert_eq!(kind, AllocationKind::Small(SizeClass::B256));
-        assert_eq!(
-            decoded.validate(),
-            Ok(AllocationKind::Small(SizeClass::B256))
-        );
         assert_eq!(decoded.requested_size(), expected.requested_size());
         assert_eq!(decoded.usable_size(), expected.usable_size());
         assert_eq!(
-            decoded.small_owner_cache_id(),
-            expected.small_owner_cache_id()
+            decoded.small_owner_cache_id_after_kind_decode(),
+            expected
+                .small_owner_cache_id()
+                .unwrap_or_else(|| panic!("expected small header to have an owner cache id"))
         );
-        assert_eq!(decoded.free_list_link, 0);
-        assert_eq!(decoded.small_free_marker, 0);
+    }
+
+    #[test]
+    fn read_from_user_ptr_rejects_invalid_kind_byte() {
+        let mut storage = MaybeUninit::<TestBlock>::uninit();
+        let block_start = test_block_start(&mut storage);
+        let expected = small_header(SizeClass::B256, 144);
+        let header_ptr = expected.write_to_block(block_start);
+        let user_ptr = user_ptr_from_block_start(block_start);
+
+        // SAFETY: `header_ptr` points at the initialized test header. The kind tag is the
+        // byte immediately after the 4-byte magic field; mutating it simulates corrupted
+        // allocator metadata without constructing an invalid Rust enum value.
+        unsafe {
+            header_ptr
+                .as_ptr()
+                .cast::<u8>()
+                .add(size_of::<u32>())
+                .write(0xff);
+        }
+
+        // SAFETY: `user_ptr` still points to the allocation represented by the test block;
+        // this exercises decode-time validation of corrupted header bytes.
+        let decoded = unsafe { AllocationHeader::read_from_user_ptr(user_ptr) };
+
+        assert!(matches!(
+            decoded,
+            Err(crate::error::FreeError::CorruptHeader)
+        ));
     }
 
     #[test]

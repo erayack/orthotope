@@ -198,12 +198,12 @@ impl AllocationApi for OrthotopeBackend {
             .map_err(|error| BenchError::Alloc(format!("orthotope allocation failed: {error}")))
     }
 
-    unsafe fn deallocate(&mut self, ptr: NonNull<u8>, size: usize) -> Result<(), BenchError> {
+    unsafe fn deallocate(&mut self, ptr: NonNull<u8>, _size: usize) -> Result<(), BenchError> {
         // SAFETY: callers provide a live pointer returned by the paired
-        // allocation route plus its exact requested size.
+        // allocation route.
         unsafe {
             self.allocator
-                .deallocate_with_size_checked(&mut self.cache, ptr, size)
+                .deallocate_with_cache(&mut self.cache, ptr)
         }
         .map_err(|error| BenchError::Alloc(format!("orthotope deallocation failed: {error}")))
     }
@@ -490,11 +490,10 @@ fn run_concurrent_large_orthotope() -> Result<Duration, BenchError> {
                         BenchError::Alloc(format!("orthotope large allocation failed: {error}"))
                     })?;
                 black_box(ptr);
-                // SAFETY: `ptr` came from the allocator call above and the size
-                // matches the request.
+                // SAFETY: `ptr` is the live allocation returned immediately above.
                 unsafe {
                     worker_allocator
-                        .deallocate_with_size_checked(&mut cache, ptr, LARGE_REQUEST_BYTES)
+                        .deallocate_with_cache(&mut cache, ptr)
                         .map_err(|error| {
                             BenchError::Alloc(format!("orthotope large free failed: {error}"))
                         })?;
@@ -645,10 +644,10 @@ fn run_long_lived_handoff_orthotope(
                 // allocations on the paired channel.
                 let ptr = unsafe { NonNull::new_unchecked(address as *mut u8) };
                 // SAFETY: producer/consumer pair uses the same allocator and
-                // fixed allocation size for the transferred pointer.
+                // transfers each live pointer exactly once.
                 unsafe {
                     consumer_allocator
-                        .deallocate_with_size_checked(&mut cache, ptr, 256)
+                        .deallocate_with_cache(&mut cache, ptr)
                         .map_err(|error| {
                             BenchError::Alloc(format!("orthotope deallocation failed: {error}"))
                         })?;

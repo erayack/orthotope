@@ -6,9 +6,9 @@ use crate::central_pool::CentralPool;
 use crate::config::AllocatorConfig;
 use crate::error::{AllocError, FreeError, InitError};
 use crate::header::{
-    AllocationHeader, AllocationKind, HEADER_ALIGNMENT, HEADER_SIZE, block_start_from_user_ptr,
-    clear_small_free_metadata, mark_small_block_freed, small_block_is_marked_freed,
-    user_ptr_from_block_start,
+    AllocationHeader, AllocationKind, DecodedAllocationHeader, HEADER_ALIGNMENT, HEADER_SIZE,
+    block_start_from_user_ptr, clear_small_free_metadata, mark_small_block_freed,
+    small_block_is_marked_freed, user_ptr_from_block_start,
 };
 use crate::large_object::LargeObjectAllocator;
 use crate::size_class::SizeClass;
@@ -149,11 +149,11 @@ impl Allocator {
         cache: &mut ThreadCache,
         requested_size: usize,
     ) -> Result<NonNull<u8>, AllocError> {
-        cache.bind_to_allocator(self);
-
         if requested_size == 0 {
             return Err(AllocError::ZeroSize);
         }
+
+        cache.bind_to_allocator(self);
 
         SizeClass::from_request(requested_size).map_or_else(
             || self.allocate_large(requested_size),
@@ -355,6 +355,13 @@ impl Allocator {
                     requested: requested_size,
                     remaining: self.arena.remaining(),
                 })?;
+        if AllocationHeader::new_large(requested_size, usable_size).is_none() {
+            return Err(AllocError::OutOfMemory {
+                requested: requested_size,
+                remaining: self.arena.remaining(),
+            });
+        }
+
         let (block_start, actual_block_size, usable_size) =
             self.large.take_reusable_block(block_size).map_or_else(
                 || {
@@ -393,7 +400,7 @@ impl Allocator {
         &self,
         cache: &mut ThreadCache,
         user_ptr: NonNull<u8>,
-        header: AllocationHeader,
+        header: DecodedAllocationHeader,
         kind: AllocationKind,
     ) -> Result<(), FreeError> {
         match kind {
@@ -415,7 +422,7 @@ impl Allocator {
         &self,
         cache: &mut ThreadCache,
         user_ptr: NonNull<u8>,
-        header: AllocationHeader,
+        header: DecodedAllocationHeader,
         kind: AllocationKind,
         expected_size: usize,
     ) -> Result<(), FreeError> {
@@ -460,7 +467,7 @@ impl Allocator {
         cache: &mut ThreadCache,
         class: SizeClass,
         block_start: NonNull<u8>,
-        header: &AllocationHeader,
+        header: &DecodedAllocationHeader,
     ) {
         // SAFETY: the decoded block is still detached from allocator free-list state at
         // this point, so marking it freed before routing preserves double-free detection
@@ -477,7 +484,7 @@ impl Allocator {
     fn release_large(
         &self,
         user_ptr: NonNull<u8>,
-        header: &AllocationHeader,
+        header: &DecodedAllocationHeader,
     ) -> Result<(), FreeError> {
         self.large.validate_and_release_live_allocation(
             user_ptr,
@@ -517,7 +524,7 @@ impl Allocator {
 
     unsafe fn decode_header(
         user_ptr: NonNull<u8>,
-    ) -> Result<(AllocationHeader, AllocationKind), FreeError> {
+    ) -> Result<(DecodedAllocationHeader, AllocationKind), FreeError> {
         let user_addr = user_ptr.as_ptr().addr();
         let Some(header_addr) = user_addr.checked_sub(HEADER_SIZE) else {
             return Err(FreeError::CorruptHeader);
@@ -534,7 +541,7 @@ impl Allocator {
 }
 
 const fn validate_expected_size(
-    header: &AllocationHeader,
+    header: &DecodedAllocationHeader,
     expected_size: usize,
 ) -> Result<(), FreeError> {
     let recorded = header.requested_size();

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Fixed:
+
+- Reject large requests whose size metadata cannot fit the allocation header before
+  reserving a block, so a failed public allocation cannot permanently consume the
+  monotonic arena's remaining capacity.
+- Validate zero-sized allocations before process-global TLS access or instance-cache
+  binding, preserving the documented `AllocError::ZeroSize` result during reentrant
+  global use and when a cache still contains blocks owned by another allocator.
+- Keep the newest freed large allocation in the one-entry reuse fast path while
+  spilling the displaced block into best-fit storage.
+
 ## 0.3.1
 
 Performance:

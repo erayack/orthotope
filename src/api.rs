@@ -18,6 +18,10 @@ use crate::{InitError, global_allocator, try_with_thread_cache};
 /// Returns [`AllocError::ZeroSize`] for zero-sized requests and
 /// [`AllocError::OutOfMemory`] when the global allocator cannot satisfy the request.
 pub fn allocate(size: usize) -> Result<NonNull<u8>, AllocError> {
+    if size == 0 {
+        return Err(AllocError::ZeroSize);
+    }
+
     try_with_thread_cache(|allocator, cache| allocator.allocate_with_cache(cache, size))
         .map_err(|_| AllocError::GlobalInitFailed)?
         .ok_or(AllocError::GlobalInitFailed)?
@@ -158,6 +162,15 @@ mod tests {
             reentrant_allocate_result(),
             Err(AllocError::GlobalInitFailed)
         );
+    }
+
+    #[test]
+    fn public_allocate_rejects_zero_size_before_thread_cache_access() {
+        let result = try_with_thread_cache(|_, _| allocate(0))
+            .unwrap_or_else(|error| panic!("expected global allocator init to succeed: {error}"))
+            .unwrap_or_else(|| panic!("expected outer thread-cache borrow to succeed"));
+
+        assert_eq!(result, Err(AllocError::ZeroSize));
     }
 
     #[test]

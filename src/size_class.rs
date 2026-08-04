@@ -54,20 +54,34 @@ impl SizeClass {
     #[must_use]
     /// Maps a request size to its small-allocation class, or `None` for zero and large requests.
     pub const fn from_request(size: usize) -> Option<Self> {
-        match size {
-            1..=64 => Some(Self::B64),
-            65..=256 => Some(Self::B256),
-            257..=4096 => Some(Self::B4K),
-            4097..=6144 => Some(Self::B6K),
-            6145..=8192 => Some(Self::B8K),
-            8193..=16_384 => Some(Self::B16K),
-            16_385..=32_768 => Some(Self::B32K),
-            32_769..=65_536 => Some(Self::B64K),
-            65_537..=131_072 => Some(Self::B128K),
-            131_073..=262_144 => Some(Self::B256K),
-            262_145..=1_048_576 => Some(Self::B1M),
-            1_048_577..=16_777_216 => Some(Self::B16M),
-            _ => None,
+        if size == 0 {
+            None
+        } else if size <= 64 {
+            Some(Self::B64)
+        } else if size <= 256 {
+            Some(Self::B256)
+        } else if size <= 4096 {
+            Some(Self::B4K)
+        } else if size <= 6144 {
+            Some(Self::B6K)
+        } else if size <= 8192 {
+            Some(Self::B8K)
+        } else if size <= 16_384 {
+            Some(Self::B16K)
+        } else if size <= 32_768 {
+            Some(Self::B32K)
+        } else if size <= 65_536 {
+            Some(Self::B64K)
+        } else if size <= 131_072 {
+            Some(Self::B128K)
+        } else if size <= 262_144 {
+            Some(Self::B256K)
+        } else if size <= 1_048_576 {
+            Some(Self::B1M)
+        } else if size <= 16_777_216 {
+            Some(Self::B16M)
+        } else {
+            None
         }
     }
 
