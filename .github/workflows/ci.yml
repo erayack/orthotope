@@ -29,13 +29,15 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Typecheck
-        run: cargo check --all-targets
+        run: cargo check --all-targets --all-features
 
       - name: Lint
         run: cargo clippy --all-targets --all-features -- -D warnings
 
       - name: Test
-        run: cargo test --all-targets
+        run: |
+          cargo test --all-targets --all-features
+          cargo test --doc --all-features
 
   release-test:
     name: Release Tests
@@ -53,4 +55,4 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Test Release Profile
-        run: cargo test --release --all-targets
+        run: cargo test --release --all-targets --all-features

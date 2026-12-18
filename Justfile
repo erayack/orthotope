@@ -5,16 +5,17 @@ fmt-check:
     cargo fmt --all --check
 
 check:
-    cargo check --all-targets
+    cargo check --all-targets --all-features
 
 clippy:
     cargo clippy --all-targets --all-features -- -D warnings
 
 test:
-    cargo test --all-targets
+    cargo test --all-targets --all-features
+    cargo test --doc --all-features
 
 test-release:
-    cargo test --release --all-targets
+    cargo test --release --all-targets --all-features
 
 bench:
     cargo run --release --manifest-path bench/Cargo.toml
