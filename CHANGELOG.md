@@ -2,11 +2,21 @@
 
 ## Unreleased
 
+## 0.4.0
+
 Added:
 
-- Use `Allocator::local()` with `Vec` and `Box` on Rust 1.100+ (feature
-  `allocator-api`). The local cache drains on drop. Resizing within one small
-  size class keeps the same block.
+- Use Orthotope for individual `Vec` and `Box` allocations without replacing
+  the global allocator. Enable `allocator-api` on Rust 1.100+ and borrow the
+  handle returned by `Allocator::local()`. Its cache drains on drop.
+- Grow or shrink within one small size class without moving the block.
+  Failed growth leaves the original allocation intact.
+- Compare filled vector growth and address changes with `vec_growth` in
+  the benchmark crate.
+
+The scoped allocator rejects nonempty layouts aligned above 64 bytes. Use
+`Vec::try_reserve` to handle allocation failure. The existing raw pointer
+and global allocator APIs remain available without the new feature.
 
 ## 0.3.2
 
