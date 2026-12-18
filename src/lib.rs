@@ -1,6 +1,9 @@
 //! Orthotope is an arena-backed allocator with fixed size classes, per-thread caches,
 //! a shared central pool, and a tracked large-allocation path.
 //!
+//! With `allocator-api` (Rust 1.100+), create `let local = arena.local();` and
+//! pass `&local` to `Vec::new_in` or `Box::new_in` for individual collections.
+//!
 //! Use [`allocate`] and [`deallocate`] for the process-global convenience API, or
 //! construct an [`Allocator`] plus one [`ThreadCache`] per participating thread for
 //! direct instance-oriented use. Downstream binaries may also opt in to a
@@ -33,6 +36,8 @@ pub mod global_alloc;
 pub mod header;
 /// Live tracking for allocations above the largest small class.
 pub mod large_object;
+#[cfg(feature = "allocator-api")]
+mod local;
 /// Fixed request buckets and class sizing helpers.
 pub mod size_class;
 /// Allocator and thread-cache statistics snapshots.
@@ -78,6 +83,8 @@ pub use crate::api::{allocate, deallocate, deallocate_with_size, global_stats};
 pub use crate::config::AllocatorConfig;
 pub use crate::error::{AllocError, FreeError, InitError};
 pub use crate::global_alloc::OrthotopeGlobalAlloc;
+#[cfg(feature = "allocator-api")]
+pub use crate::local::LocalAllocator;
 pub use crate::size_class::SizeClass;
 pub use crate::stats::{AllocatorStats, SizeClassStats, ThreadCacheStats};
 pub use crate::thread_cache::ThreadCache;

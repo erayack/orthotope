@@ -1,0 +1,3 @@
+# The full quality gate exercises std::alloc::Allocator (Rust 1.100+).
+[toolchain]
+channel = "stable"

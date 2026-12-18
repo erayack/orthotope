@@ -9,6 +9,13 @@ readme = "README.md"
 keywords = ["allocator", "memory", "tensor"]
 categories = ["memory-management"]
 
+[features]
+# Stable std::alloc::Allocator requires Rust 1.100.
+allocator-api = []
+
+[package.metadata.docs.rs]
+features = ["allocator-api"]
+
 [dependencies]
 memmap2 = "0.9.5"
 parking_lot = "0.12.3"
