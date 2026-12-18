@@ -10,13 +10,16 @@ consumer pairs for `_4x`). `large_path` measures warm reuse of a `20 MiB`
 request. `concurrent_large_4x` measures 4-thread concurrent `20 MiB`
 allocate/free throughput.
 
-## Overview
+The table measures allocator operations, not payload throughput. For example,
+`embedding_batch` times a batch of eight allocations and frees, and `large_path`
+reuses a 20 MiB block without filling it. Handoff includes channel synchronization
+and worker completion. These results do not measure inference, physical memory
+use, or the drop-in global allocator.
 
-Orthotope led 9 of 11 workloads (roughly `1.37x`-`75x` faster depending on size
-and competitor), including `embedding_batch`, `mixed_size_churn`, `large_path`,
-`concurrent_large_4x`, and every `same_thread_small_churn` size. mimalloc kept
-a slight edge on `long_lived_handoff` (about `1%`) and `long_lived_handoff_4x`
-(about `0.5%`).
+In the recorded runs Orthotope had the lowest median on 9 of 11 workloads.
+mimalloc led the single-pair handoff. Orthotope and jemalloc tied at the
+displayed precision on the four-pair handoff. These are local observations,
+not portable rankings.
 
 ## Summary
 
@@ -33,19 +36,6 @@ a slight edge on `long_lived_handoff` (about `1%`) and `long_lived_handoff_4x`
 | `concurrent_large_4x` | **0.08 us** | 0.46 us | 0.25 us | 0.35 us |
 | `long_lived_handoff` | 1.99 us | 2.32 us | **1.97 us** | 2.05 us |
 | `long_lived_handoff_4x` | **1.86 us** | 1.87 us | 1.87 us | **1.86 us** |
-
-## Notes
-
-Same-thread wins reflect the intended architecture: thread-local reuse,
-class-normalized slabs, in-place header refresh on reuse. Selected ratios:
-
-- `same_thread_small_churn/70000`: ~`75x` vs mimalloc, ~`16.2x` vs jemalloc
-- `mixed_size_churn`: ~`3.18x` vs mimalloc, ~`3.09x` vs jemalloc
-- `large_path`: ~`2.8x` vs system, ~`7.2x` vs jemalloc, ~`10.6x` vs mimalloc (warm-reuse measurement; highlights fit-based reuse of freed large spans)
-- `concurrent_large_4x`: ~`5.75x` vs system, ~`4.38x` vs jemalloc, ~`3.13x` vs mimalloc
-- `embedding_batch`: ~`3.47x` vs system, ~`1.72x` vs jemalloc, ~`1.37x` vs mimalloc
-- `long_lived_handoff`: ~`1.17x` vs system, within ~`1%` of mimalloc
-- `long_lived_handoff_4x`: Orthotope and jemalloc lead at `1.86 us`; system and mimalloc are within about `0.5%`
 
 ## Raw Runs
 

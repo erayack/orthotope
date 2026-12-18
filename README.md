@@ -4,46 +4,44 @@
 [![Documentation](https://docs.rs/orthotope/badge.svg)](https://docs.rs/orthotope)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Orthotope is a Rust allocator with a pre-mapped arena, fixed size classes up to `16 MiB`,
-per-thread caches, a shared central pool, and a tracked large-allocation path.
-Aimed at allocation-heavy workloads like ML inference, tensor pipelines, and
-batched embedding or reranking services.
+Orthotope is a Rust allocator for workloads that reuse buffers, such as batched
+embeddings. Each thread keeps small blocks for reuse. Threads share a pool of
+returned blocks and a separate registry for requests above 16 MiB.
 
-See [`CHANGELOG`](CHANGELOG.md) for release-specific compatibility notes.
+**Check your buffer sizes first.** The default arena reserves 1 GiB of address
+space. A 1 MiB request gets a 1 MiB slot, but one more byte gets a 16 MiB slot.
+With 64 bytes of metadata per block, only 63 of those larger slots fit. Freeing
+a block makes it reusable; it doesn't grow the unreserved part of the arena.
 
-## Installation
+## Use it
 
 ```sh
 cargo add orthotope
 ```
 
-## API
-
 ```rust
 use orthotope::{allocate, deallocate};
 
-let ptr = allocate(128)?;
-
-unsafe {
-    deallocate(ptr)?;
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let ptr = allocate(128)?;
+    // SAFETY: this is the original live pointer. Free it exactly once.
+    unsafe { deallocate(ptr)? };
+    Ok(())
 }
-# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-- `allocate(size) -> Result<NonNull<u8>, AllocError>`
-- `deallocate(ptr)` — primary free path
-- `deallocate_with_size(ptr, size)` — validates the recorded size before freeing
-- `global_stats()` — best-effort snapshot of shared state
+A 64-byte header before the payload records its size and owner. You don't need
+to remember the size to free it. `deallocate_with_size` also checks the size you
+supply. Neither API makes stale or forged pointers safe. Debug builds catch some
+duplicate frees, but reuse or page reclamation can erase that evidence.
 
-Only free live pointers returned by Orthotope. Debug builds detect some small-object
-double frees; stale-pointer ABA cases are not guaranteed to be caught.
-
-The crate also exposes `Allocator`, `AllocatorConfig`, `ThreadCache`, and
-`SizeClass` for instance-oriented use. Use one `ThreadCache` per thread with
-`Allocator::allocate_with_cache` / `deallocate_with_cache`. An empty cache may
-be rebound to another allocator; reusing a non-empty cache across allocators panics.
-
-### Drop-in global allocator
+- **Own the arena:** share an `Allocator`, use one `ThreadCache` per thread, and
+  call `drain_thread_cache` before discarding it. Only an empty cache can switch
+  allocators. [Threaded example](examples/thread_cache_per_thread.rs).
+- **Inspect usage:** `global_stats()` reports shared state, not private caches.
+  `arena_remaining` measures unreserved space, not physical memory. The OS can
+  reclaim pages from idle slabs without changing that number. [Example](examples/stats.rs).
+- **Use ordinary Rust collections:** install the adapter in your binary.
 
 ```rust
 use orthotope::OrthotopeGlobalAlloc;
@@ -52,55 +50,15 @@ use orthotope::OrthotopeGlobalAlloc;
 static GLOBAL: OrthotopeGlobalAlloc = OrthotopeGlobalAlloc::new();
 ```
 
-The shim falls back to `std::alloc::System` for `size == 0` or `align() > 64`,
-and has a best-effort fallback for rare reentrant TLS-cache borrows.
-`global_stats()` reports only Orthotope-managed allocations.
+The adapter uses `System` for zero-sized or over-aligned layouts (above 64 bytes)
+and for allocations when the thread cache is inaccessible. It does **not** switch
+to `System` on arena exhaustion. After cache destruction, a late free uses a
+temporary cache that drains immediately. Detected invalid frees abort. A free
+that reenters a busy cache also aborts; during panic unwind, an inaccessible cache
+may instead leak the block.
 
-## Behavior
+## Measure it
 
-- Small allocations: thread-local reuse → central-pool refill → arena carving.
-- Thread caches own class-local slabs carved from contiguous arena spans.
-- Fully central-resident small slabs may be retained as metadata-only records
-  and lazily marked reclaimable with `madvise(MADV_FREE)` when cold.
-- Frees are routed by a 64-byte allocation header; small-object headers are
-  refreshed in place on reuse.
-- Requests above `16 MiB` use the large-allocation path, which returns freed
-  spans to an arena-backed fit-based reuse pool.
-- Default alignment is `64` bytes; custom alignment must be a power of two and
-  at least `64` bytes.
-
-`AllocatorStats::arena_remaining` reports monotonic unreserved arena capacity,
-not RSS. Pages from idle central slabs may remain in the arena address space
-even after becoming lazily reclaimable.
-
-Small-object provenance is limited to header validation plus an arena-range
-ownership check, with debug-build freed-marker detection for duplicate small
-frees. Same-arena pointer forgery, stale-pointer ABA, and cold-page reclaim
-that discards freed markers are not guaranteed to be detected. Large frees
-are tracked in a live registry; duplicate large frees are rejected while the
-header remains valid, but stale large pointers after address reuse are not
-guaranteed to be distinguishable by the raw-pointer free API.
-
-When using `OrthotopeGlobalAlloc`, an invalid free on the Orthotope-managed
-path aborts the process, since `GlobalAlloc::dealloc` cannot return errors.
-
-Small-request size classes: `1..=64`, `65..=256`, `257..=4096`, `4097..=6144`,
-`6145..=8192`, `8193..=16_384`, `16_385..=32_768`, `32_769..=65_536`,
-`65_537..=131_072`, `131_073..=262_144`, `262_145..=1_048_576`,
-`1_048_577..=16_777_216`.
-
-## Benchmarking
-
-Full results in [`BENCHMARK`](BENCHMARK.md). In the current local run,
-Orthotope was:
-
-- fastest on 9 of 11 workloads against system, mimalloc, and jemalloc
-- ~`3.2x` / `3.1x` faster than `mimalloc` / `jemalloc` on `mixed_size_churn`
-- ~`10.6x` / `7.2x` faster than `mimalloc` / `jemalloc` on `large_path`
-- ~`75x` faster than `mimalloc` on `same_thread_small_churn/70000`
-
-Run the [`bench/`](bench/) harness against Orthotope, system, mimalloc, and jemalloc:
-
-```sh
-just bench
-```
+Run `just bench` for the [direct-allocator benchmarks](BENCHMARK.md). They time
+allocation and reuse, not writing buffers, running inference, or using the
+global adapter. See [size classes](src/size_class.rs) and [release notes](CHANGELOG.md).
