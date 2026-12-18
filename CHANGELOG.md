@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Performance:
+
+- Match the small-block header byte directly against the size classes so the
+  compiler can check its range without a second lookup.
+
 Fixed:
 
 - Return live blocks freed by a late thread-local destructor instead of aborting

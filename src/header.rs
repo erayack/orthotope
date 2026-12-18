@@ -192,8 +192,11 @@ impl AllocationHeaderPrefix {
         }
         match kind {
             SMALL => {
-                let &class = SizeClass::ALL
-                    .get(usize::from(class_index))
+                // Match the byte directly: LLVM can fold this to a range check,
+                // whereas indexing ALL can load the same byte a second time.
+                let class = SizeClass::ALL
+                    .into_iter()
+                    .find(|&class| class as u8 == class_index)
                     .ok_or(FreeError::CorruptHeader)?;
                 if usable_size as usize != class.payload_size() {
                     return Err(FreeError::CorruptHeader);
