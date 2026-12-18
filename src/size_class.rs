@@ -5,7 +5,7 @@ pub const NUM_CLASSES: usize = 12;
 /// Default block-start alignment used for class sizing.
 pub const BLOCK_ALIGNMENT: usize = 64;
 
-/// Fixed small-allocation classes used by Orthotope.
+/// Fixed small-allocation classes. Declaration order is the header byte and cache index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SizeClass {
     /// Requests in `1..=64`.
@@ -56,29 +56,29 @@ impl SizeClass {
     pub const fn from_request(size: usize) -> Option<Self> {
         if size == 0 {
             None
-        } else if size <= 64 {
+        } else if size <= Self::B64.payload_size() {
             Some(Self::B64)
-        } else if size <= 256 {
+        } else if size <= Self::B256.payload_size() {
             Some(Self::B256)
-        } else if size <= 4096 {
+        } else if size <= Self::B4K.payload_size() {
             Some(Self::B4K)
-        } else if size <= 6144 {
+        } else if size <= Self::B6K.payload_size() {
             Some(Self::B6K)
-        } else if size <= 8192 {
+        } else if size <= Self::B8K.payload_size() {
             Some(Self::B8K)
-        } else if size <= 16_384 {
+        } else if size <= Self::B16K.payload_size() {
             Some(Self::B16K)
-        } else if size <= 32_768 {
+        } else if size <= Self::B32K.payload_size() {
             Some(Self::B32K)
-        } else if size <= 65_536 {
+        } else if size <= Self::B64K.payload_size() {
             Some(Self::B64K)
-        } else if size <= 131_072 {
+        } else if size <= Self::B128K.payload_size() {
             Some(Self::B128K)
-        } else if size <= 262_144 {
+        } else if size <= Self::B256K.payload_size() {
             Some(Self::B256K)
-        } else if size <= 1_048_576 {
+        } else if size <= Self::B1M.payload_size() {
             Some(Self::B1M)
-        } else if size <= 16_777_216 {
+        } else if size <= Self::B16M.payload_size() {
             Some(Self::B16M)
         } else {
             None
@@ -128,20 +128,7 @@ impl SizeClass {
     #[must_use]
     /// Returns the stable dense array index for this class.
     pub const fn index(self) -> usize {
-        match self {
-            Self::B64 => 0,
-            Self::B256 => 1,
-            Self::B4K => 2,
-            Self::B6K => 3,
-            Self::B8K => 4,
-            Self::B16K => 5,
-            Self::B32K => 6,
-            Self::B64K => 7,
-            Self::B128K => 8,
-            Self::B256K => 9,
-            Self::B1M => 10,
-            Self::B16M => 11,
-        }
+        self as usize
     }
 
     #[must_use]

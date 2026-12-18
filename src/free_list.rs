@@ -282,7 +282,7 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::{Batch, FreeList};
-    use crate::header::{AllocationHeader, header_from_block_start};
+    use crate::header::{AllocationHeader, DecodedHeader, user_ptr_from_block_start};
     use crate::size_class::SizeClass;
     use core::ptr::NonNull;
 
@@ -301,17 +301,9 @@ mod tests {
 
     fn initialize_test_header(block: &mut TestBlock, requested_size: usize, owner_cache_id: u32) {
         let block_start = block.as_ptr();
-        // These test blocks only provide header-sized storage. That is enough because
-        // `FreeList` touches only the reserved header words, and this helper stamps a
-        // valid small-header prefix so tests can verify those reserved words do not
-        // clobber the semantic routing fields.
-        AllocationHeader::write_small_to_block(
-            block_start,
-            SizeClass::B64,
-            requested_size,
-            owner_cache_id,
-        )
-        .unwrap_or_else(|| panic!("expected test header initialization to succeed"));
+        let header = AllocationHeader::new_small(SizeClass::B64, requested_size, owner_cache_id);
+        // SAFETY: the aligned test block provides storage for the complete header.
+        unsafe { header.write_to_block(block_start) };
     }
 
     #[test]
@@ -527,38 +519,26 @@ mod tests {
         let mut block = TestBlock::new();
         initialize_test_header(&mut block, 48, 77);
         let ptr = block.as_ptr();
-        // SAFETY: `ptr` names the start of the test block's initialized header storage.
-        let before = unsafe { header_from_block_start(ptr).as_ref() };
-        let expected_requested = before.requested_size();
-        let expected_usable = before.usable_size();
-        let expected_owner = before.small_owner_cache_id();
-
-        // SAFETY: the test block is linked only through `list` for this check.
-        unsafe {
-            list.push_block(ptr);
-        }
-        // SAFETY: `ptr` still names the same initialized header after the reserved link word changes.
-        let during = unsafe { header_from_block_start(ptr).as_ref() };
-        assert_eq!(
-            during.validate(),
-            Ok(crate::header::AllocationKind::Small(SizeClass::B64))
-        );
-        assert_eq!(during.requested_size(), expected_requested);
-        assert_eq!(during.usable_size(), expected_usable);
-        assert_eq!(during.small_owner_cache_id(), expected_owner);
-
-        // SAFETY: the list contains exactly the single test block.
-        unsafe {
-            assert_eq!(list.pop_block(), Some(ptr));
-        }
-        // SAFETY: popping the block detaches it but leaves its initialized header storage intact.
-        let after = unsafe { header_from_block_start(ptr).as_ref() };
-        assert_eq!(
-            after.validate(),
-            Ok(crate::header::AllocationKind::Small(SizeClass::B64))
-        );
-        assert_eq!(after.requested_size(), expected_requested);
-        assert_eq!(after.usable_size(), expected_usable);
-        assert_eq!(after.small_owner_cache_id(), expected_owner);
+        let user = user_ptr_from_block_start(ptr);
+        let check = || {
+            // SAFETY: the initialized test prefix stays readable while the list
+            // modifies only the reserved link word. No payload is accessed.
+            let decoded = unsafe { AllocationHeader::read_from_user_ptr(user) };
+            assert_eq!(
+                decoded,
+                Ok(DecodedHeader::Small {
+                    class: SizeClass::B64,
+                    requested_size: 48,
+                    owner_cache_id: 77,
+                })
+            );
+        };
+        check();
+        // SAFETY: the block is detached and belongs exclusively to this list.
+        unsafe { list.push_block(ptr) };
+        check();
+        // SAFETY: the list contains this single valid block.
+        assert_eq!(unsafe { list.pop_block() }, Some(ptr));
+        check();
     }
 }

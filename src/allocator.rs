@@ -6,9 +6,9 @@ use crate::central_pool::CentralPool;
 use crate::config::AllocatorConfig;
 use crate::error::{AllocError, FreeError, InitError};
 use crate::header::{
-    AllocationHeader, AllocationKind, DecodedAllocationHeader, HEADER_ALIGNMENT, HEADER_SIZE,
-    block_start_from_user_ptr, clear_small_free_metadata, mark_small_block_freed,
-    small_block_is_marked_freed, user_ptr_from_block_start,
+    AllocationHeader, DecodedHeader, HEADER_ALIGNMENT, HEADER_SIZE, block_start_from_user_ptr,
+    clear_small_block_freed, mark_small_block_freed, small_block_is_marked_freed,
+    user_ptr_from_block_start,
 };
 use crate::large_object::LargeObjectAllocator;
 use crate::size_class::SizeClass;
@@ -187,14 +187,8 @@ impl Allocator {
         cache: &mut ThreadCache,
         user_ptr: NonNull<u8>,
     ) -> Result<(), FreeError> {
-        cache.bind_to_allocator(self);
-
-        // SAFETY: the caller promises that `user_ptr` came from this allocator and is
-        // valid to decode as an allocator block header.
-        let (header, kind) = unsafe { Self::decode_header(user_ptr)? };
-        // SAFETY: the decoded header passed boundary validation above, and the public
-        // deallocation contract guarantees the pointer names one live allocation.
-        unsafe { self.deallocate_decoded(cache, user_ptr, header, kind) }
+        // SAFETY: the caller guarantees a live allocation from this allocator.
+        unsafe { self.deallocate(cache, user_ptr, |_| Ok(())) }
     }
 
     /// Deallocates a pointer while validating the caller-provided allocation size.
@@ -219,16 +213,18 @@ impl Allocator {
         user_ptr: NonNull<u8>,
         expected_size: usize,
     ) -> Result<(), FreeError> {
-        cache.bind_to_allocator(self);
-
-        // SAFETY: the caller promises that `user_ptr` came from this allocator and is
-        // valid to decode as an allocator block header.
-        let (header, kind) = unsafe { Self::decode_header(user_ptr)? };
-        // SAFETY: the decoded header passed boundary validation above, and the checked
-        // path validates compatibility size at the point that preserves existing error
-        // precedence for invalid small duplicate frees.
+        // SAFETY: same live-pointer contract as the size-less path.
         unsafe {
-            self.deallocate_decoded_with_expected_size(cache, user_ptr, header, kind, expected_size)
+            self.deallocate(cache, user_ptr, |recorded| {
+                if recorded == expected_size {
+                    Ok(())
+                } else {
+                    Err(FreeError::SizeMismatch {
+                        provided: expected_size,
+                        recorded,
+                    })
+                }
+            })
         }
     }
 
@@ -238,17 +234,8 @@ impl Allocator {
         class: SizeClass,
         requested_size: usize,
     ) -> Result<NonNull<u8>, AllocError> {
-        if cache.needs_refill(class) {
-            let moved = cache.refill_from_central(class, &self.central);
-            if moved == 0 {
-                let carved = self.refill_cache_from_arena(cache, class, requested_size)?;
-                if carved == 0 {
-                    return Err(AllocError::OutOfMemory {
-                        requested: requested_size,
-                        remaining: self.arena.remaining(),
-                    });
-                }
-            }
+        if cache.needs_refill(class) && cache.refill_from_central(class, &self.central) == 0 {
+            self.refill_cache_from_arena(cache, class, requested_size)?;
         }
 
         // SAFETY: this point is reached only when the class cache was already non-empty,
@@ -259,7 +246,7 @@ impl Allocator {
         // SAFETY: `block_start` has been detached from every free-list structure before
         // reaching this allocation path, so its reserved free-list metadata can be reset.
         unsafe {
-            clear_small_free_metadata(block_start);
+            clear_small_block_freed(block_start);
         }
 
         match reuse {
@@ -289,12 +276,8 @@ impl Allocator {
                 // SAFETY: `class` and `requested_size` came from the public allocation
                 // boundary classification, so the small header fields encode losslessly.
                 unsafe {
-                    AllocationHeader::write_small_to_block_unchecked(
-                        block_start,
-                        class,
-                        requested_size,
-                        cache.cache_id(),
-                    );
+                    AllocationHeader::new_small(class, requested_size, cache.cache_id())
+                        .write_to_block(block_start);
                 }
             }
         }
@@ -307,8 +290,8 @@ impl Allocator {
         cache: &mut ThreadCache,
         class: SizeClass,
         requested_size: usize,
-    ) -> Result<usize, AllocError> {
-        let block_size = class.block_size_for_alignment(self.config.alignment);
+    ) -> Result<(), AllocError> {
+        let block_size = self.config.class_block_size(class);
         let refill_count = self.config.refill_count(class);
         let span = self
             .arena
@@ -331,7 +314,7 @@ impl Allocator {
 
         cache.push_owned_slab(class, span.start(), block_size, carved);
 
-        Ok(carved)
+        Ok(())
     }
 
     fn allocate_large(&self, requested_size: usize) -> Result<NonNull<u8>, AllocError> {
@@ -378,11 +361,16 @@ impl Allocator {
                 },
                 |block| Ok((block.block_start(), block.block_size, block.usable_size())),
             )?;
-        let _ = AllocationHeader::write_large_to_block(block_start, requested_size, usable_size)
-            .ok_or_else(|| AllocError::OutOfMemory {
+        // Whole reused blocks came from successful, representable large allocations.
+        debug_assert!(u32::try_from(usable_size).is_ok());
+        let header = AllocationHeader::new_large(requested_size, usable_size).ok_or_else(|| {
+            AllocError::OutOfMemory {
                 requested: requested_size,
                 remaining: self.arena.remaining(),
-            })?;
+            }
+        })?;
+        // SAFETY: the reserved or detached block is exclusively owned and aligned.
+        unsafe { header.write_to_block(block_start) };
 
         let user_ptr = user_ptr_from_block_start(block_start);
         self.large.record_live_allocation(
@@ -396,49 +384,42 @@ impl Allocator {
         Ok(user_ptr)
     }
 
-    unsafe fn deallocate_decoded(
+    /// # Safety
+    /// The caller must own a live allocation from this allocator.
+    unsafe fn deallocate(
         &self,
         cache: &mut ThreadCache,
         user_ptr: NonNull<u8>,
-        header: DecodedAllocationHeader,
-        kind: AllocationKind,
+        check_size: impl FnOnce(usize) -> Result<(), FreeError>,
     ) -> Result<(), FreeError> {
-        match kind {
-            AllocationKind::Small(class) => {
-                let block_start = self.validate_small_block_for_free(user_ptr)?;
-                // SAFETY: the decoded header kind is `Small`, and the block passed the
-                // allocator ownership and duplicate-free boundary checks above.
-                unsafe { self.finish_small_free(cache, class, block_start, &header) };
+        cache.bind_to_allocator(self);
+        // SAFETY: the public free contract guarantees a readable header.
+        match unsafe { AllocationHeader::read_from_user_ptr(user_ptr)? } {
+            DecodedHeader::Small {
+                class,
+                requested_size,
+                owner_cache_id,
+            } => {
+                // Ownership and duplicate errors must take precedence over size mismatch.
+                let block = self.validate_small_block_for_free(user_ptr)?;
+                check_size(requested_size as usize)?;
+                // SAFETY: this live block passed all checks. Mark it before publishing it.
+                unsafe {
+                    mark_small_block_freed(block);
+                    self.route_small_freed_block(cache, class, block, owner_cache_id);
+                }
                 Ok(())
             }
-            AllocationKind::Large => {
-                self.release_large(user_ptr, &header)?;
-                Ok(())
-            }
-        }
-    }
-
-    unsafe fn deallocate_decoded_with_expected_size(
-        &self,
-        cache: &mut ThreadCache,
-        user_ptr: NonNull<u8>,
-        header: DecodedAllocationHeader,
-        kind: AllocationKind,
-        expected_size: usize,
-    ) -> Result<(), FreeError> {
-        match kind {
-            AllocationKind::Small(class) => {
-                let block_start = self.validate_small_block_for_free(user_ptr)?;
-                validate_expected_size(&header, expected_size)?;
-                // SAFETY: the decoded header kind is `Small`, the compatibility size
-                // matches, and the block passed ownership/duplicate-free checks above.
-                unsafe { self.finish_small_free(cache, class, block_start, &header) };
-                Ok(())
-            }
-            AllocationKind::Large => {
-                validate_expected_size(&header, expected_size)?;
-                self.release_large(user_ptr, &header)?;
-                Ok(())
+            DecodedHeader::Large {
+                requested_size,
+                usable_size,
+            } => {
+                check_size(requested_size as usize)?;
+                self.large.validate_and_release_live_allocation(
+                    user_ptr,
+                    requested_size as usize,
+                    usable_size as usize,
+                )
             }
         }
     }
@@ -460,37 +441,6 @@ impl Allocator {
         }
 
         Ok(block_start)
-    }
-
-    unsafe fn finish_small_free(
-        &self,
-        cache: &mut ThreadCache,
-        class: SizeClass,
-        block_start: NonNull<u8>,
-        header: &DecodedAllocationHeader,
-    ) {
-        // SAFETY: the decoded block is still detached from allocator free-list state at
-        // this point, so marking it freed before routing preserves double-free detection
-        // across hot, slab, shared, remote, and central storage.
-        unsafe {
-            mark_small_block_freed(block_start);
-        }
-        let owner_cache_id = header.small_owner_cache_id_after_kind_decode();
-        // SAFETY: the decoded block is marked freed, belongs to this allocator, and is
-        // ready to enter the appropriate cache/central return path.
-        unsafe { self.route_small_freed_block(cache, class, block_start, owner_cache_id) };
-    }
-
-    fn release_large(
-        &self,
-        user_ptr: NonNull<u8>,
-        header: &DecodedAllocationHeader,
-    ) -> Result<(), FreeError> {
-        self.large.validate_and_release_live_allocation(
-            user_ptr,
-            header.requested_size(),
-            header.usable_size(),
-        )
     }
 
     unsafe fn route_small_freed_block(
@@ -521,38 +471,6 @@ impl Allocator {
             }
         }
     }
-
-    unsafe fn decode_header(
-        user_ptr: NonNull<u8>,
-    ) -> Result<(DecodedAllocationHeader, AllocationKind), FreeError> {
-        let user_addr = user_ptr.as_ptr().addr();
-        let Some(header_addr) = user_addr.checked_sub(HEADER_SIZE) else {
-            return Err(FreeError::CorruptHeader);
-        };
-        if !header_addr.is_multiple_of(HEADER_ALIGNMENT) {
-            return Err(FreeError::CorruptHeader);
-        }
-
-        // SAFETY: the checked subtraction and alignment guard above ensure the derived
-        // header address is plausibly aligned for `AllocationHeader`; prefix validation
-        // inspects only the routing fields before copying the full header.
-        unsafe { AllocationHeader::read_from_user_ptr(user_ptr) }
-    }
-}
-
-const fn validate_expected_size(
-    header: &DecodedAllocationHeader,
-    expected_size: usize,
-) -> Result<(), FreeError> {
-    let recorded = header.requested_size();
-    if expected_size != recorded {
-        return Err(FreeError::SizeMismatch {
-            provided: expected_size,
-            recorded,
-        });
-    }
-
-    Ok(())
 }
 
 const fn align_up_checked(value: usize, alignment: usize) -> Option<usize> {

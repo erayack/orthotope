@@ -799,7 +799,7 @@ impl LocalSlab {
             // initialized small metadata so a later partial-batch refill can refresh only
             // the hot owner/request fields.
             unsafe {
-                AllocationHeader::initialize_small_to_block_unchecked(block_start, class);
+                AllocationHeader::new_small(class, 0, 0).write_to_block(block_start);
             }
             // SAFETY: `block_start` is one of the fresh block starts proven above.
             unsafe { list.push_block(block_start) };
