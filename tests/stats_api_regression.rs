@@ -1,4 +1,58 @@
-use orthotope::{Allocator, AllocatorConfig, SizeClass, ThreadCache};
+use orthotope::{
+    Allocator, AllocatorConfig, AllocatorStats, SizeClass, ThreadCache, ThreadCacheStats,
+};
+
+#[test]
+fn draining_moves_every_cached_block_and_byte_to_the_shared_pool()
+-> Result<(), Box<dyn std::error::Error>> {
+    let config = AllocatorConfig {
+        alignment: 128,
+        ..AllocatorConfig::default()
+    };
+    let allocator = Allocator::new(config)?;
+    let mut cache = ThreadCache::new(config);
+    let empty: ThreadCacheStats = cache.stats();
+    assert!(!empty.is_bound);
+    assert_eq!(
+        (empty.total_local_blocks(), empty.total_local_bytes()),
+        (0, 0)
+    );
+
+    for class in SizeClass::ALL {
+        let ptr = allocator.allocate_with_cache(&mut cache, class.payload_size())?;
+        // SAFETY: this cache owns the one live allocation just returned.
+        unsafe { allocator.deallocate_with_cache(&mut cache, ptr)? };
+    }
+    let local = cache.stats();
+    assert!(local.is_bound);
+    assert_eq!(allocator.stats().total_small_central_blocks(), 0);
+    allocator.drain_thread_cache(&mut cache);
+    assert_eq!(cache.stats().local, empty.local);
+    let shared: AllocatorStats = allocator.stats();
+    assert_eq!(shared.small_central, local.local);
+
+    let (mut blocks, mut bytes) = (0, 0);
+    for (class, row) in SizeClass::ALL.into_iter().zip(local.local) {
+        assert_eq!(row.class, class);
+        assert!(row.blocks > 0);
+        assert_eq!(row.bytes, row.blocks * config.class_block_size(class));
+        blocks += row.blocks;
+        bytes += row.bytes;
+    }
+    assert_eq!(
+        (local.total_local_blocks(), local.total_local_bytes()),
+        (blocks, bytes)
+    );
+    assert_eq!(
+        (
+            shared.total_small_central_blocks(),
+            shared.total_small_central_bytes()
+        ),
+        (blocks, bytes)
+    );
+    assert_eq!(bytes, shared.arena_capacity - shared.arena_remaining);
+    Ok(())
+}
 
 const fn align_up(value: usize, alignment: usize) -> usize {
     let remainder = value % alignment;
