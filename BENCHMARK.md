@@ -21,6 +21,18 @@ mimalloc led the single-pair handoff. Orthotope and jemalloc tied at the
 displayed precision on the four-pair handoff. These are local observations,
 not portable rankings.
 
+## Growing a real vector
+
+```sh
+cargo +stable run --release --manifest-path bench/Cargo.toml --features allocator-api --bin vec_growth
+```
+
+This separate Rust 1.100+ comparison fills a 2 MiB `Vec<u8>`, grows it to
+4 MiB, fills the new bytes and drops it. Both sizes occupy Orthotope's
+16 MiB class. It reports median elapsed time per vector and how often the
+address changed, not just the cost of reserving memory. The table below
+does not include this workload.
+
 ## Summary
 
 | Workload | Orthotope | System | mimalloc | jemalloc |

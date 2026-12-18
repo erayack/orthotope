@@ -5,6 +5,13 @@ edition = "2024"
 publish = false
 default-run = "orthotope-bench"
 
+[features]
+allocator-api = ["orthotope/allocator-api"]
+
+[[bin]]
+name = "vec_growth"
+required-features = ["allocator-api"]
+
 [dependencies]
 jemallocator = "0.5.4"
 mimalloc = { version = "0.1.43", default-features = false }
