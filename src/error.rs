@@ -17,7 +17,7 @@ pub enum AllocError {
     /// Zero-sized requests are rejected.
     #[error("allocation size must be greater than zero")]
     ZeroSize,
-    /// The process-global allocator could not be initialized.
+    /// Global initialization failed or the thread cache was busy or unavailable.
     #[error("global allocator initialization failed")]
     GlobalInitFailed,
     /// The allocator could not reserve enough space for the request.
@@ -31,7 +31,7 @@ pub enum AllocError {
 /// preconditions of the free APIs are violated.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum FreeError {
-    /// The process-global allocator could not be initialized.
+    /// Global initialization failed or the thread cache was busy or unavailable.
     #[error("global allocator initialization failed")]
     GlobalInitFailed,
     /// The pointer does not belong to this allocator instance.

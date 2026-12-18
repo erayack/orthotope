@@ -10,9 +10,8 @@ use std::alloc::System;
 use std::process;
 use std::thread;
 
-use crate::error::FreeError;
 use crate::header::HEADER_ALIGNMENT;
-use crate::try_with_thread_cache;
+use crate::{Allocator, CacheAccessError, ThreadCache, ThreadCacheHandle, try_with_thread_cache};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Backend {
@@ -55,9 +54,10 @@ const fn select_backend(layout: Layout) -> Backend {
 /// Deallocating through this shim must follow the normal `GlobalAlloc` contract:
 /// pointer/layout pairs must match prior successful allocations from this allocator.
 /// If Orthotope detects an invalid free on its own path, the process aborts because
-/// `GlobalAlloc::dealloc` cannot return an error. The only tolerated leak path is a
-/// reentrant TLS-cache borrow during panic unwind, where retrying allocator work can
-/// recurse and abort the process.
+/// `GlobalAlloc::dealloc` cannot return an error. After thread-cache destruction,
+/// a valid free uses a temporary cache that drains on drop. A reentrant free while
+/// the cache is borrowed aborts rather than reentering a possibly locked allocator.
+/// During panic unwind, an inaccessible cache may instead leak the block.
 pub struct OrthotopeGlobalAlloc;
 
 impl OrthotopeGlobalAlloc {
@@ -88,16 +88,11 @@ unsafe impl GlobalAlloc for OrthotopeGlobalAlloc {
                     allocator.allocate_with_cache(cache, layout.size())
                 });
                 match orthotope {
-                    Ok(Some(Ok(ptr))) => return ptr.as_ptr(),
-                    Ok(Some(Err(_))) | Err(_) => {
-                        return core::ptr::null_mut();
-                    }
-                    Ok(None) => {}
+                    Ok(Ok(ptr)) => return ptr.as_ptr(),
+                    Ok(Err(_)) | Err(CacheAccessError::InitFailed) => return core::ptr::null_mut(),
+                    Err(CacheAccessError::Busy | CacheAccessError::Destroyed(_)) => {}
                 }
 
-                // Reentrant TLS-cache borrow failures can occur while unwinding. In that
-                // case we fall back to `System` with an in-band prefix so deallocation
-                // can route back to the same backend without global state.
                 fallback_alloc(layout)
             }
         }
@@ -122,14 +117,24 @@ unsafe impl GlobalAlloc for OrthotopeGlobalAlloc {
                     unsafe { System.dealloc(raw_ptr, raw_layout) };
                     return;
                 }
-                let result = try_with_thread_cache(|allocator, cache| {
-                    // SAFETY: caller must pass the original pointer/layout pair from a prior alloc.
+                let free = |allocator: &Allocator, cache: &mut ThreadCache| {
+                    // SAFETY: this is the original Orthotope pointer/layout pair.
+                    // A cache access error means the closure has not run.
                     unsafe { allocator.deallocate_with_size_checked(cache, ptr, layout.size()) }
-                });
-                if let Err(error) = collapse_dealloc_result(result) {
-                    // `GlobalAlloc::dealloc` has no error return path. Failing closed is
-                    // preferable to continuing in a potentially corrupted process state.
-                    let _ = error;
+                };
+                let result = match try_with_thread_cache(free) {
+                    Ok(result) => result,
+                    Err(CacheAccessError::Busy | CacheAccessError::Destroyed(_))
+                        if thread::panicking() =>
+                    {
+                        return;
+                    }
+                    Err(CacheAccessError::Destroyed(allocator)) => {
+                        ThreadCacheHandle::new(allocator).with_parts(free)
+                    }
+                    Err(CacheAccessError::Busy | CacheAccessError::InitFailed) => process::abort(),
+                };
+                if result.is_err() {
                     process::abort();
                 }
             }
@@ -219,20 +224,6 @@ const fn align_up(value: usize, alignment: usize) -> Option<usize> {
     }
 }
 
-fn collapse_dealloc_result(
-    result: Result<Option<Result<(), FreeError>>, &'static crate::InitError>,
-) -> Result<(), FreeError> {
-    match result {
-        Ok(Some(Err(error))) => Err(error),
-        Ok(Some(Ok(()))) => Ok(()),
-        // A busy TLS cache is only tolerated while unwinding, where trying to
-        // recover by re-entering allocator code can recurse and abort. Outside
-        // panic unwind, fail closed instead of silently leaking a reachable free.
-        Ok(None) if thread::panicking() => Ok(()),
-        Ok(None) | Err(_) => Err(FreeError::GlobalInitFailed),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -301,8 +292,7 @@ mod tests {
                 // thread cache is already mutably borrowed to simulate allocator reentrancy.
                 unsafe { shim.alloc(layout) }
             })
-            .unwrap_or_else(|error| panic!("expected global allocator init to succeed: {error}"))
-            .unwrap_or_else(|| panic!("outer thread-cache borrow should succeed"))
+            .unwrap_or_else(|_| panic!("outer thread-cache borrow should succeed"))
         });
 
         assert!(

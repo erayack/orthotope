@@ -4,6 +4,9 @@
 
 Fixed:
 
+- Return live blocks freed by a late thread-local destructor instead of aborting
+  after the global adapter's cache has already been destroyed.
+
 - Reject large requests whose size metadata cannot fit the allocation header before
   reserving a block, so a failed public allocation cannot permanently consume the
   monotonic arena's remaining capacity.

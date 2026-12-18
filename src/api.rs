@@ -11,9 +11,8 @@ use crate::{InitError, global_allocator, try_with_thread_cache};
 ///
 /// # Errors
 ///
-/// Returns [`AllocError::GlobalInitFailed`] when the process-global allocator could not
-/// be initialized, including the case where the current thread re-enters this
-/// convenience API while its thread-local cache is already mutably borrowed.
+/// Returns [`AllocError::GlobalInitFailed`] if global initialization fails or the thread's
+/// cache is already borrowed or unavailable during teardown.
 ///
 /// Returns [`AllocError::ZeroSize`] for zero-sized requests and
 /// [`AllocError::OutOfMemory`] when the global allocator cannot satisfy the request.
@@ -24,7 +23,6 @@ pub fn allocate(size: usize) -> Result<NonNull<u8>, AllocError> {
 
     try_with_thread_cache(|allocator, cache| allocator.allocate_with_cache(cache, size))
         .map_err(|_| AllocError::GlobalInitFailed)?
-        .ok_or(AllocError::GlobalInitFailed)?
 }
 
 /// # Safety
@@ -34,9 +32,8 @@ pub fn allocate(size: usize) -> Result<NonNull<u8>, AllocError> {
 ///
 /// # Errors
 ///
-/// Returns [`FreeError::GlobalInitFailed`] when the process-global allocator could not
-/// be initialized, including the case where the current thread re-enters this
-/// convenience API while its thread-local cache is already mutably borrowed.
+/// Returns [`FreeError::GlobalInitFailed`] if global initialization fails or the thread's
+/// cache is already borrowed or unavailable during teardown.
 ///
 /// Returns [`FreeError::CorruptHeader`] when the allocation metadata cannot be decoded,
 /// [`FreeError::ForeignPointer`] when a decoded small block falls outside the current
@@ -57,7 +54,6 @@ pub unsafe fn deallocate(ptr: NonNull<u8>) -> Result<(), FreeError> {
         unsafe { allocator.deallocate_with_cache(cache, ptr) }
     })
     .map_err(|_| FreeError::GlobalInitFailed)?
-    .ok_or(FreeError::GlobalInitFailed)?
 }
 
 /// # Safety
@@ -67,9 +63,8 @@ pub unsafe fn deallocate(ptr: NonNull<u8>) -> Result<(), FreeError> {
 ///
 /// # Errors
 ///
-/// Returns [`FreeError::GlobalInitFailed`] when the process-global allocator could not
-/// be initialized, including the case where the current thread re-enters this
-/// convenience API while its thread-local cache is already mutably borrowed.
+/// Returns [`FreeError::GlobalInitFailed`] if global initialization fails or the thread's
+/// cache is already borrowed or unavailable during teardown.
 ///
 /// Returns [`FreeError::SizeMismatch`] when `size` does not match the recorded request
 /// size, plus the same errors as [`deallocate`]. The size check is a compatibility
@@ -82,7 +77,6 @@ pub unsafe fn deallocate_with_size(ptr: NonNull<u8>, size: usize) -> Result<(), 
         unsafe { allocator.deallocate_with_size_checked(cache, ptr, size) }
     })
     .map_err(|_| FreeError::GlobalInitFailed)?
-    .ok_or(FreeError::GlobalInitFailed)?
 }
 
 /// Returns a best-effort snapshot of the process-global allocator's shared state.
@@ -130,8 +124,7 @@ mod tests {
 
     fn reentrant_allocate_result() -> Result<core::ptr::NonNull<u8>, AllocError> {
         try_with_thread_cache(|_, _| allocate(32))
-            .unwrap_or_else(|error| panic!("expected global allocator init to succeed: {error}"))
-            .unwrap_or_else(|| panic!("expected outer thread-cache borrow to succeed"))
+            .unwrap_or_else(|_| panic!("expected outer thread-cache borrow to succeed"))
     }
 
     fn reentrant_deallocate_result() -> Result<(), FreeError> {
@@ -143,8 +136,7 @@ mod tests {
             // the reentrant public deallocation path.
             unsafe { deallocate(ptr) }
         })
-        .unwrap_or_else(|error| panic!("expected global allocator init to succeed: {error}"))
-        .unwrap_or_else(|| panic!("expected outer thread-cache borrow to succeed"));
+        .unwrap_or_else(|_| panic!("expected outer thread-cache borrow to succeed"));
 
         // SAFETY: the inner call returned an error, so `ptr` is still live and requires cleanup.
         unsafe {
@@ -167,8 +159,7 @@ mod tests {
     #[test]
     fn public_allocate_rejects_zero_size_before_thread_cache_access() {
         let result = try_with_thread_cache(|_, _| allocate(0))
-            .unwrap_or_else(|error| panic!("expected global allocator init to succeed: {error}"))
-            .unwrap_or_else(|| panic!("expected outer thread-cache borrow to succeed"));
+            .unwrap_or_else(|_| panic!("expected outer thread-cache borrow to succeed"));
 
         assert_eq!(result, Err(AllocError::ZeroSize));
     }

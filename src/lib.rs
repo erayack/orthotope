@@ -54,20 +54,23 @@ fn global_allocator() -> Result<&'static Allocator, &'static InitError> {
     GLOBAL_ALLOCATOR.as_ref()
 }
 
-pub(crate) fn try_with_thread_cache<R>(
-    f: impl FnOnce(&Allocator, &mut ThreadCache) -> R,
-) -> Result<Option<R>, &'static InitError> {
-    let allocator = global_allocator()?;
+enum CacheAccessError {
+    InitFailed,
+    Busy,
+    Destroyed(&'static Allocator),
+}
 
+fn try_with_thread_cache<R>(
+    f: impl FnOnce(&Allocator, &mut ThreadCache) -> R,
+) -> Result<R, CacheAccessError> {
+    let allocator = global_allocator().map_err(|_| CacheAccessError::InitFailed)?;
     THREAD_CACHE
         .try_with(|cache| {
-            let Ok(mut handle) = cache.try_borrow_mut() else {
-                return Ok(None);
-            };
+            let mut handle = cache.try_borrow_mut().map_err(|_| CacheAccessError::Busy)?;
             let handle = handle.get_or_insert_with(|| ThreadCacheHandle::new(allocator));
-            Ok(Some(handle.with_parts(f)))
+            Ok(handle.with_parts(f))
         })
-        .unwrap_or(Ok(None))
+        .map_err(|_| CacheAccessError::Destroyed(allocator))?
 }
 
 pub use crate::allocator::Allocator;
