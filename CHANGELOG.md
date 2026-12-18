@@ -2,24 +2,22 @@
 
 ## Unreleased
 
-Performance:
-
-- Match the small-block header byte directly against the size classes so the
-  compiler can check its range without a second lookup.
+## 0.3.2
 
 Fixed:
 
-- Return live blocks freed by a late thread-local destructor instead of aborting
-  after the global adapter's cache has already been destroyed.
+- Return valid blocks freed by late thread-local destructors instead of aborting
+  after the global allocator's thread cache has been destroyed.
+- Reject large requests that cannot fit in the allocation header before reserving
+  arena space. Failed requests no longer consume that capacity.
+- Return `AllocError::ZeroSize` before accessing or binding a thread cache.
+- Keep the most recently freed large block in the fast slot and move the
+  displaced block to best-fit storage.
 
-- Reject large requests whose size metadata cannot fit the allocation header before
-  reserving a block, so a failed public allocation cannot permanently consume the
-  monotonic arena's remaining capacity.
-- Validate zero-sized allocations before process-global TLS access or instance-cache
-  binding, preserving the documented `AllocError::ZeroSize` result during reentrant
-  global use and when a cache still contains blocks owned by another allocator.
-- Keep the newest freed large allocation in the one-entry reuse fast path while
-  spilling the displaced block into best-fit storage.
+Changed:
+
+- Use one validated header decoder for both free APIs. Match the small-block
+  class byte directly to avoid a redundant lookup in optimized builds.
 
 ## 0.3.1
 
