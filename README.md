@@ -13,11 +13,44 @@ space. A 1 MiB request gets a 1 MiB slot, but one more byte gets a 16 MiB slot.
 With 64 bytes of metadata per block, only 63 of those larger slots fit. Freeing
 a block makes it reusable; it doesn't grow the unreserved part of the arena.
 
-## Use it
+## Use Orthotope for one buffer
+
+On Rust 1.100+, enable the optional `allocator-api` feature:
 
 ```sh
-cargo add orthotope
+cargo add orthotope@0.4 --features allocator-api
 ```
+
+```rust
+use orthotope::{Allocator, AllocatorConfig};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arena = Allocator::new(AllocatorConfig::default())?;
+    let local = arena.local();
+    let mut embeddings = Vec::<f32, _>::new_in(&local);
+    embeddings.try_reserve_exact(4096)?;
+    embeddings.resize(4096, 0.0);
+
+    let label = String::from("batch 1"); // Still uses the application's allocator.
+    println!("{label}: {} values", embeddings.len());
+    Ok(())
+}
+```
+
+Share the arena across threads, but create one `local` per thread. Borrow it
+for multiple vectors or `Box::new_in(value, &local)`. Collections free their
+blocks on drop; dropping `local` returns cached blocks to the shared pool.
+Resizing within one small size class keeps the same address. Crossing classes
+can require room for the old and new blocks at once.
+
+Nonempty layouts requiring more than 64-byte alignment are rejected, even
+with a larger arena alignment. There is no system fallback. Use `try_reserve`
+or `try_reserve_exact` to handle allocation failure; `Box::new_in` and
+infallible vector growth can abort.
+
+## Other ways to allocate
+
+For the raw pointer API and global adapter, `cargo add orthotope` needs no feature flag.
 
 ```rust
 use orthotope::{allocate, deallocate};
@@ -35,13 +68,13 @@ to remember the size to free it. `deallocate_with_size` also checks the size you
 supply. Neither API makes stale or forged pointers safe. Debug builds catch some
 duplicate frees, but reuse or page reclamation can erase that evidence.
 
-- **Own the arena:** share an `Allocator`, use one `ThreadCache` per thread, and
+- **Manage the cache yourself:** share an `Allocator`, use one `ThreadCache` per thread, and
   call `drain_thread_cache` before discarding it. Only an empty cache can switch
   allocators. [Threaded example](examples/thread_cache_per_thread.rs).
 - **Inspect usage:** `global_stats()` reports shared state, not private caches.
   `arena_remaining` measures unreserved space, not physical memory. The OS can
   reclaim pages from idle slabs without changing that number. [Example](examples/stats.rs).
-- **Use ordinary Rust collections:** install the adapter in your binary.
+- **Change the whole application's allocator:** install the global adapter in your binary.
 
 ```rust
 use orthotope::OrthotopeGlobalAlloc;
@@ -59,6 +92,7 @@ may instead leak the block.
 
 ## Measure it
 
+See [growing a real vector](BENCHMARK.md#growing-a-real-vector) for the scoped API.
 Run `just bench` for the [direct-allocator benchmarks](BENCHMARK.md). They time
 allocation and reuse, not writing buffers, running inference, or using the
 global adapter. See [size classes](src/size_class.rs) and [release notes](CHANGELOG.md).

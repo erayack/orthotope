@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Added:
+
+- Use `Allocator::local()` with `Vec` and `Box` on Rust 1.100+ (feature
+  `allocator-api`). The local cache drains on drop. Resizing within one small
+  size class keeps the same block.
+
 ## 0.3.2
 
 Fixed:
