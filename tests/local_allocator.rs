@@ -8,6 +8,31 @@ use orthotope::{Allocator, AllocatorConfig};
 const MIB: usize = 1 << 20;
 
 #[test]
+fn grow_in_one_slot_and_keep_the_vector_on_exhaustion() -> Result<(), Box<dyn Error>> {
+    // Two 16 MiB slots plus their headers cannot fit in this arena.
+    let arena = Allocator::new(AllocatorConfig {
+        arena_size: 32 * MIB,
+        ..AllocatorConfig::default()
+    })?;
+    let local = arena.local();
+    let mut v = Vec::new_in(&local);
+    v.try_reserve_exact(2 * MIB)?;
+    v.resize(2 * MIB, 42_u8);
+    let address = v.as_ptr().addr();
+    let remaining = arena.stats().arena_remaining;
+
+    v.try_reserve_exact(2 * MIB)?;
+    v.resize(4 * MIB, 7);
+    assert_eq!(v.as_ptr().addr(), address);
+    assert!(v.try_reserve_exact(16 * MIB).is_err());
+    assert_eq!(v.len(), 4 * MIB);
+    assert!(v[..2 * MIB].iter().all(|&b| b == 42));
+    assert!(v[2 * MIB..].iter().all(|&b| b == 7));
+    assert_eq!(arena.stats().arena_remaining, remaining);
+    Ok(())
+}
+
+#[test]
 fn collections_share_a_local_cache_and_drain_on_drop() -> Result<(), Box<dyn Error>> {
     let arena = Allocator::new(AllocatorConfig::default())?;
     std::thread::scope(|scope| {
@@ -61,6 +86,31 @@ fn zero_and_overaligned_layouts_do_not_reserve_blocks() -> Result<(), Box<dyn Er
         assert_eq!(ptr.read(), 37);
         let empty = local.shrink(ptr, one, zero)?;
         local.deallocate(empty.cast(), zero);
+    }
+    Ok(())
+}
+
+#[test]
+fn zeroed_growth_clears_only_the_new_bytes_even_on_reuse() -> Result<(), Box<dyn Error>> {
+    let arena = Allocator::new(AllocatorConfig::default())?;
+    let local = arena.local();
+    let full = Layout::from_size_align(64, 64)?;
+    let short = Layout::from_size_align(8, 1)?;
+    let larger = Layout::from_size_align(65, 8)?;
+    let ptr = local.allocate(full)?.cast::<u8>();
+    let address = ptr.addr();
+    // SAFETY: each layout describes the current block. Initialize the whole block
+    // before shrinking, then read only bytes preserved or zeroed by grow_zeroed.
+    unsafe {
+        ptr.as_ptr().write_bytes(99, full.size());
+        let short_ptr = local.shrink(ptr, full, short)?.cast::<u8>();
+        let grown = local.grow_zeroed(short_ptr, short, full)?.cast::<u8>();
+        assert_eq!(grown.addr(), address);
+        let moved = local.grow_zeroed(grown, full, larger)?.cast::<u8>();
+        let bytes = std::slice::from_raw_parts(moved.as_ptr(), larger.size());
+        assert_eq!(bytes[..8], [99; 8]);
+        assert!(bytes[8..].iter().all(|&b| b == 0));
+        local.deallocate(moved, larger);
     }
     Ok(())
 }

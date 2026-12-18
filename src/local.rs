@@ -3,15 +3,16 @@ use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 
-use crate::header::HEADER_ALIGNMENT;
-use crate::{Allocator, ThreadCache};
+use crate::header::{AllocationHeader, HEADER_ALIGNMENT, block_start_from_user_ptr};
+use crate::{Allocator, SizeClass, ThreadCache};
 
 /// A single thread's collection allocator, created by [`Allocator::local`].
 ///
 /// Pass `&local` to multiple collections. The last borrow ends before the cache
 /// drains on drop. Share the arena, not this handle, between threads.
 /// Nonempty layouts with alignment above 64 bytes return [`AllocError`];
-/// no allocation falls back to the system allocator.
+/// no allocation falls back to the system allocator. Growth and shrinking within
+/// one small size class reuse the block. Other resizes need room for both blocks.
 ///
 /// A collection cannot escape the cache it borrows:
 ///
@@ -101,5 +102,78 @@ unsafe impl StdAllocator for LocalAllocator<'_> {
                 std::process::abort();
             }
         });
+    }
+
+    unsafe fn grow(
+        &self,
+        ptr: NonNull<u8>,
+        old: Layout,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        // SAFETY: the caller guarantees a live block fitting `old`.
+        unsafe { self.resize(ptr, old, new) }
+    }
+
+    unsafe fn grow_zeroed(
+        &self,
+        ptr: NonNull<u8>,
+        old: Layout,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        // SAFETY: the grow contract guarantees new >= old. On success the new
+        // block is writable through its exact length, including any reused tail.
+        unsafe {
+            let block = self.grow(ptr, old, new)?;
+            block
+                .cast::<u8>()
+                .as_ptr()
+                .add(old.size())
+                .write_bytes(0, new.size() - old.size());
+            Ok(block)
+        }
+    }
+
+    unsafe fn shrink(
+        &self,
+        ptr: NonNull<u8>,
+        old: Layout,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        // SAFETY: the caller guarantees a live block fitting `old`.
+        unsafe { self.resize(ptr, old, new) }
+    }
+}
+
+impl LocalAllocator<'_> {
+    /// # Safety
+    /// `ptr` must be a live allocation from this handle fitting `old`.
+    unsafe fn resize(
+        &self,
+        ptr: NonNull<u8>,
+        old: Layout,
+        new: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        if new.align() <= HEADER_ALIGNMENT
+            && let Some(class) = SizeClass::from_request(old.size())
+            && SizeClass::from_request(new.size()) == Some(class)
+        {
+            let block = block_start_from_user_ptr(ptr);
+            // SAFETY: this live, exclusively held block is detached from all free
+            // lists. Both layouts fit its class; the owner and capacity stay valid.
+            no_unwind(|| unsafe {
+                AllocationHeader::refresh_small_requested_size_unchecked(block, new.size());
+            });
+            return Ok(NonNull::slice_from_raw_parts(ptr, new.size()));
+        }
+
+        // Reserve first: failure must leave the original allocation untouched.
+        let replacement = self.allocate(new)?;
+        // SAFETY: the live blocks cannot overlap. The shorter length is valid
+        // for both, including a zero-byte copy for an empty layout.
+        unsafe {
+            ptr.copy_to_nonoverlapping(replacement.cast(), old.size().min(new.size()));
+            self.deallocate(ptr, old);
+        }
+        Ok(replacement)
     }
 }
