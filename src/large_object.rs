@@ -237,6 +237,11 @@ impl LargeObjectAllocator {
         Ok(())
     }
 
+    pub(crate) fn has_live_allocations(&mut self) -> bool {
+        let state = self.state.get_mut();
+        state.recent_live.is_some() || !state.live.is_empty()
+    }
+
     #[cfg(test)]
     #[must_use]
     pub(crate) fn live_len(&self) -> usize {

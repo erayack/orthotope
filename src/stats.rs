@@ -16,7 +16,8 @@ pub struct SizeClassStats {
 pub struct AllocatorStats {
     /// Total usable bytes reserved by the arena mapping.
     pub arena_capacity: usize,
-    /// Unreserved bytes still available from the monotonic arena.
+    /// Unreserved bytes. Only a successful [`crate::Allocator::try_rewind`]
+    /// restores this to the full arena capacity.
     pub arena_remaining: usize,
     /// Shared central-pool occupancy for each fixed size class.
     pub small_central: [SizeClassStats; NUM_CLASSES],

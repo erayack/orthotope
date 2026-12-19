@@ -9,7 +9,8 @@ use crate::error::{AllocError, InitError};
 
 /// Monotonic arena backed by one anonymous memory mapping.
 ///
-/// Reservations are thread-safe and are never returned to the arena in v1.
+/// Reservations are thread-safe. Only the owning allocator can rewind the
+/// entire mapping, after verifying that no blocks remain in use.
 pub struct Arena {
     _mapping: MmapMut,
     base: NonNull<u8>,
@@ -176,6 +177,12 @@ impl Arena {
                 return Ok(Some(ReservedSpan { start, size }));
             }
         }
+    }
+
+    /// Called only after the allocator has recovered every block and detached
+    /// all metadata that could reissue a previous reservation.
+    pub(crate) fn rewind_empty(&mut self) {
+        *self.next.get_mut() = 0;
     }
 
     #[must_use]

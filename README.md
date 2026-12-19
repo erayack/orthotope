@@ -48,6 +48,15 @@ with a larger arena alignment. There is no system fallback. Use `try_reserve`
 or `try_reserve_exact` to handle allocation failure; `Box::new_in` and
 infallible vector growth can abort.
 
+### Reuse the arena for different buffer sizes (unreleased)
+
+If the next batch needs different sizes, drop the collections and their
+`local` handles, then call `arena.try_rewind()` on a mutable `Allocator`.
+It returns `false` without changing anything if a block is live or still in a
+thread cache. On success the full capacity is available again, without
+remapping or clearing the memory. For repeated batches of the same sizes,
+just reuse the cached blocks.
+
 ## Other ways to allocate
 
 For the raw pointer API and global adapter, `cargo add orthotope` needs no feature flag.

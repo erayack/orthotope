@@ -15,7 +15,13 @@ use crate::size_class::SizeClass;
 use crate::stats::{AllocatorStats, SizeClassStats};
 use crate::thread_cache::{BlockReuse, ThreadCache};
 
-static NEXT_ALLOCATOR_ID: AtomicUsize = AtomicUsize::new(1);
+// A detached cache can outlive the allocator or any number of rewinds.
+// Never let a new owner match a stale binding, even after counter exhaustion.
+fn next_allocator_id() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .unwrap_or_else(|_| panic!("allocator identities exhausted"))
+}
 
 /// Standalone allocator instance with its own arena, central pool, and large-object registry.
 ///
@@ -46,17 +52,51 @@ impl Allocator {
     ///
     /// Propagates arena initialization failures for invalid configuration or mapping
     /// errors.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the process has exhausted all allocator identities.
     pub fn new(config: AllocatorConfig) -> Result<Self, InitError> {
         validate_allocator_config(&config)?;
         let arena = Arena::new(&config)?;
 
         Ok(Self {
-            id: NEXT_ALLOCATOR_ID.fetch_add(1, Ordering::Relaxed),
+            id: next_allocator_id(),
             config,
             arena,
             central: CentralPool::new(),
             large: LargeObjectAllocator::new(),
         })
+    }
+
+    /// Makes the entire arena available for a new workload without remapping it.
+    ///
+    /// Returns `false` without changes if any allocation is live or any blocks
+    /// are still held by a thread cache. Drop scoped handles and call
+    /// [`Self::drain_thread_cache`] on each caller-owned cache before rewinding.
+    /// Discarding a nonempty cache without draining it can prevent future rewinds.
+    ///
+    /// This scans the registered slabs. It neither clears the backing bytes nor
+    /// promises to return pages to the OS.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the process has exhausted all allocator identities.
+    #[must_use]
+    pub fn try_rewind(&mut self) -> bool {
+        // Exclusive access stops all transfers, but raw pointers and detached
+        // caches do not borrow us. Both pools must account for their blocks.
+        if self.large.has_live_allocations() || !self.central.all_blocks_returned() {
+            return false;
+        }
+
+        // Empty caches may retain slab ranges. Force a rebind on their next
+        // use and discard shared free lists before any address can be reissued.
+        self.id = next_allocator_id();
+        self.central = CentralPool::new();
+        self.large = LargeObjectAllocator::new();
+        self.arena.rewind_empty();
+        true
     }
 
     #[must_use]

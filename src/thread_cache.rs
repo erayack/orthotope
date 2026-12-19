@@ -935,6 +935,23 @@ mod tests {
     }
 
     #[test]
+    fn drained_cache_forgets_slabs_after_rewind() -> Result<(), Box<dyn std::error::Error>> {
+        let mut allocator = Allocator::new(test_config())?;
+        let mut cache = ThreadCache::new(test_config());
+        let ptr = allocator.allocate_with_cache(&mut cache, 32)?;
+        // SAFETY: this is the original live block and is returned once.
+        unsafe { allocator.deallocate_with_cache(&mut cache, ptr)? };
+        allocator.drain_thread_cache(&mut cache);
+        let class = SizeClass::B64.index();
+        assert!(!cache.classes[class].slabs.is_empty());
+
+        assert!(allocator.try_rewind());
+        allocator.drain_thread_cache(&mut cache);
+        assert!(cache.classes[class].slabs.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn empty_cache_needs_refill_and_refill_moves_configured_batch() {
         let allocator = Allocator::new(test_config())
             .unwrap_or_else(|error| panic!("expected allocator to initialize: {error}"));

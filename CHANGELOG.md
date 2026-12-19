@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `Allocator::try_rewind(&mut self)` lets a new workload reuse the entire
+  mapping once all allocations and thread-cached blocks have been returned.
+
 ## 0.4.0
 
 Added:

@@ -142,6 +142,24 @@ impl CentralPool {
         unsafe { inbox.push_batch(batch) };
     }
 
+    /// Under exclusive access every registered block is either in its slab,
+    /// in the class inbox, or still outstanding (live or cached). Published
+    /// returns are already ours; no need to walk their intrusive lists.
+    pub(crate) fn all_blocks_returned(&mut self) -> bool {
+        self.lists
+            .iter_mut()
+            .zip(&mut self.remote_inboxes)
+            .all(|(pool, inbox)| {
+                let outside_slabs: usize = pool
+                    .get_mut()
+                    .slabs
+                    .iter()
+                    .map(|slab| slab.capacity - slab.central_free_len)
+                    .sum();
+                outside_slabs == inbox.get_mut().pending_len()
+            })
+    }
+
     #[must_use]
     pub(crate) fn block_counts(&self) -> [usize; NUM_CLASSES] {
         core::array::from_fn(|index| {

@@ -36,13 +36,17 @@ impl Allocator {
     /// ```
     /// use orthotope::{Allocator, AllocatorConfig};
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// let arena = Allocator::new(AllocatorConfig::default())?;
-    /// let local = arena.local();
-    /// let mut values = Vec::new_in(&local);
-    /// values.try_reserve_exact(1024)?;
-    /// values.push(42);
-    /// let answer = Box::new_in(values[0], &local);
-    /// assert_eq!(*answer, 42);
+    /// let mut arena = Allocator::new(AllocatorConfig::default())?;
+    /// {
+    ///     let local = arena.local();
+    ///     let mut values = Vec::new_in(&local);
+    ///     values.try_reserve_exact(1024)?;
+    ///     values.push(42);
+    ///     let answer = Box::new_in(values[0], &local);
+    ///     assert_eq!(*answer, 42);
+    /// }
+    /// // Optional: make the space available to different buffer sizes.
+    /// assert!(arena.try_rewind());
     /// # Ok(())
     /// # }
     /// ```
